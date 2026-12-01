@@ -18,7 +18,7 @@
 #      they'll need building with b2 for this target.
 set -euo pipefail
 
-MKVTOOLNIX_VERSION="${MKVTOOLNIX_VERSION:-103.0}"
+MKVTOOLNIX_VERSION="${MKVTOOLNIX_VERSION:-104.0}"
 QT_VERSION="${QT_VERSION:-6.10.1}"
 BOOST_VERSION="${BOOST_VERSION:-1.89.0}"
 ZLIB_VERSION="${ZLIB_VERSION:-1.3.1}"
@@ -307,23 +307,27 @@ build_mkvtoolnix() {
   if grep -q '^ *targets << "msix-assets"' Rakefile; then
     sed -i '/^ *targets << "msix-assets"/s/^/# skipped by build-mkvtoolnix-woa.sh: /' Rakefile
   fi
-  fix_manifests
+  fix_manifest_arch
   rake -j"$JOBS"
 }
 
-# MKVToolNix's Windows manifests hard-code processorArchitecture="x86" (for the program and
-# for its Common-Controls dependency). On ARM64 Windows that makes the loader look for an x86
-# Common-Controls and fail with 0xc000007b. "*" means "any architecture".
-# (The MSIX manifest uses a differently-cased ProcessorArchitecture attribute and isn't touched.)
-fix_manifests() {
-  local files
-  files=$(grep -rlE 'processorArchitecture="(x86|amd64)"' \
-            --include='*.manifest' --include='*.rc' --include='*.xml' --include='*.in' . 2>/dev/null || true)
-  [ -n "$files" ] || return 0
-  echo "   patching processorArchitecture in:"; echo "$files" | sed 's/^/     /'
-  echo "$files" | xargs sed -i -E 's/processorArchitecture="(x86|amd64)"/processorArchitecture="*"/g'
-  # make rake recompile the resource files that embed the manifests, then relink
-  find src -name '*.rc' -exec touch {} +
+# Each program's Windows manifest is generated at build time from src/*/manifest.xml.erb, which
+# fills processorArchitecture (for the program and for its Common-Controls dependency) from
+# MINGW_PROCESSOR_ARCH in build-config. configure sets that to x86 for any target that isn't
+# x86-64, ARM64 included, and on ARM64 Windows an x86 Common-Controls dependency makes the
+# loader fail with 0xc000007b. Set it to "*" ("any architecture") and, if it was wrong, delete
+# the generated manifests and the resource objects that embed them so rake rebuilds and relinks.
+fix_manifest_arch() {
+  local re='^MINGW_PROCESSOR_ARCH[[:space:]]*='
+  if ! grep -qE "$re" build-config; then
+    echo "   WARNING: MINGW_PROCESSOR_ARCH not found in build-config — the packaging check will catch a bad manifest"
+    return 0
+  fi
+  if ! grep -qE "$re[[:space:]]*\*[[:space:]]*$" build-config; then
+    echo "   build-config: $(grep -E "$re" build-config) -> MINGW_PROCESSOR_ARCH = *"
+    sed -i -E "s/($re[[:space:]]*).*/\1*/" build-config
+    rm -f src/*/manifest.xml src/*/resources.o
+  fi
 }
 
 # Fail loudly instead of shipping an .exe that won't start: no x86/x64 manifest
